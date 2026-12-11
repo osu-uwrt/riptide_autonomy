@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root BTCPP_format="4">
+    <include path="DownwardMove.xml"/>
+    <BehaviorTree ID="DownwardMiniSearch">
+        <Sequence name="DownwardsMiniSearch">
+            <SetStatus status="searching"/>
+            <RetryUntilSuccessfulOrTimeout name="DownwardsMiniSearchLoop" num_seconds="10">
+                <SubTree ID="DownwardMove" frame="{object_frame}" gx="0" gy="0" gz="{search_prox}" object_name="{object_name}" reset_adjust_threshold="1000" target_Cov="0"/>
+            </RetryUntilSuccessfulOrTimeout>
+        </Sequence>
+    </BehaviorTree>
+</root>

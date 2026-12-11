@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root BTCPP_format="4">
+    <include path="MiniSearch.xml"/>
+    <include path="PassThroughSlalom.xml"/>
+    <include path="SingleSlalom.xml"/>
+    <BehaviorTree ID="SlalomTree">
+        <Sequence name="Slalom">
+            <Info message="SALMONI TIME"/>
+            <ForceSuccess>
+                <RetryUntilSuccessful num_attempts="3">
+                    <CallSetStringService data="slalom_parent" srv_name="set_slalom_type" time_limit_secs="3"/>
+                </RetryUntilSuccessful>
+            </ForceSuccess>
+            <ForceSuccess>
+                <SubTree ID="MiniSearch" object_name="slalom_parent" parent_object="slalom_parent" prox_x="2.5" prox_y="0" prox_z="0" target_cov="0.3" timeout_secs="15"/>
+            </ForceSuccess>
+            <SetMappingTarget lock_map="1" target_object="" time_limit_secs="3"/>
+            <SubTree ID="PassThroughSlalom" pass_on_left="{pass_on_left}" slalom_object="slalom_front_frame"/>
+            <SubTree ID="SingleSlalom" pass_on_left="{pass_on_left}" slalom_type="slalom_middle"/>
+            <SubTree ID="SingleSlalom" pass_on_left="{pass_on_left}" slalom_type="slalom_back"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

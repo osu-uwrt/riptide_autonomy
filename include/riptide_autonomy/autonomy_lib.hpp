@@ -40,8 +40,10 @@ const std::string
  * TYPES
  *  
  */
+// any type: BT.CPP 4.10 types number text passed to a subtree (x="2" is an int) and a std::string port refuses
+// it. Nodes still read the value as text (tryGetInput)
 inline std::pair<std::string, BT::PortInfo> UwrtInput(BT::StringView name, BT::StringView description = {}) {
-    return BT::InputPort<std::string>(name, description);
+    return BT::InputPort<BT::AnyTypeAllowed>(name, description);
 }
 
 inline std::pair<std::string, BT::PortInfo> UwrtOutput(BT::StringView name, BT::StringView description = {}) {
@@ -174,12 +176,14 @@ bool getFromBlackboard(rclcpp::Node::SharedPtr rosnode, BT::Blackboard::Ptr bb, 
  */
 template<typename T>
 bool getFromBlackboard(UwrtBtNode *n, const std::string& key, T& value) {
-    if(!n->treeNode()->config().blackboard) {
+    // BehaviorTree.CPP 4 only exposes the configuration read-only to outside code.
+    const auto &config = static_cast<const BT::TreeNode *>(n->treeNode())->config();
+    if(!config.blackboard) {
         RCLCPP_ERROR(n->rosNode()->get_logger(), "Cannot get from blackboard! The passed TreeNode does not have one!");
         return false;
     }
 
-    return getFromBlackboard<T>(n->rosNode(), n->treeNode()->config().blackboard, key, value);
+    return getFromBlackboard<T>(n->rosNode(), config.blackboard, key, value);
 }
 
 
@@ -197,14 +201,15 @@ void postOutput(UwrtBtNode *n, const std::string& key, T value) {
  * @tparam T The type of the port value to get.
  * @param n The node to get the port value of.
  * @param key The key of the port.
- * @param defaultValue The value to return if the key does not have a value
+ * @param defaultValue The value to return if the key does not have a value (or it is empty)
  * @param warnIfUndefined True if a warning should be printed if the key doesn't exist
  * @return T The value of the port or the default if there is none.
  */
 template<typename T> 
 T tryGetInput(UwrtBtNode *n, const std::string& key, const T defaultValue, bool warnIfUndefined) {
     auto op = n->treeNode()->getInput<std::string>(key);
-    if(op.has_value()) {
+    // Groot saves every port, unset ones as "": empty means use the default too.
+    if(op.has_value() && !op.value().empty()) {
         return BT::convertFromString<T>(op.value());
     } else if(warnIfUndefined) {
         RCLCPP_WARN(n->rosNode()->get_logger(), "Node %s does not have a value for required port with name %s!", n->treeNode()->name().c_str(), key.c_str());

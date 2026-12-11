@@ -1,15 +1,15 @@
-#include <behaviortree_cpp_v3/loggers/bt_zmq_publisher.h>
-#include <behaviortree_cpp_v3/loggers/bt_cout_logger.h>
-#include <behaviortree_cpp_v3/loggers/bt_file_logger.h>
+#include <behaviortree_cpp/loggers/bt_file_logger_v2.h>
+#include <behaviortree_cpp/xml_parsing.h>
 
 #include <rclcpp/rclcpp.hpp>
-#include <rclcpp/executors/multi_threaded_executor.hpp>
+#include <rclcpp/executors/single_threaded_executor.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
 
 #include <riptide_msgs2/action/execute_tree.hpp>
 #include <riptide_msgs2/srv/list_trees.hpp>
 
+#include <atomic>
 #include <vector>
 #include <chrono>
 #include <filesystem>
@@ -18,6 +18,7 @@
 
 #include "riptide_autonomy/autonomy_lib.hpp"
 #include "riptide_autonomy/UWRTLogger.hpp"
+#include "riptide_autonomy/TreeMonitor.hpp"
 
 /**
  * ROS2 action server that runs behavior trees.
@@ -96,17 +97,17 @@ namespace do_task
                 std::bind(&BTExecutor::handleService, this, _1, _2));
 
             // declare params
-            declare_parameter<bool>("enable_zmq", false);
             declare_parameter<std::string>("log_file_dir", getEnvVar("HOME") + "/btlogs");
             declare_parameter<std::vector<std::string>>("ext_plugin_list", std::vector<std::string>());
             declare_parameter<std::vector<std::string>>("ext_tree_dirs", std::vector<std::string>());
+            declare_parameter<bool>("enable_tree_monitor", true);
+            declare_parameter<int>("tree_monitor_port", 1670);
 
             // load the params
             try
             {
                 RCLCPP_INFO(this->get_logger(), "Getting parameter data");
                 // get param values
-                enableZMQ = get_parameter("enable_zmq").as_bool();
                 treeDirs = get_parameter("ext_tree_dirs").as_string_array();
                 pluginPaths = get_parameter("ext_plugin_list").as_string_array();
                 fblDirPath = get_parameter("log_file_dir").as_string();
@@ -122,6 +123,7 @@ namespace do_task
             }
 
             // create the behavior tree factory context
+            RCLCPP_INFO(this->get_logger(), "Using BehaviorTree.CPP %s", BT::LibraryVersionString());
             factory = std::make_shared<BehaviorTreeFactory>();
 
             // load our plugins from ament index
@@ -144,6 +146,20 @@ namespace do_task
             // automatically add osu-uwrt riptide autonomy and the ament index dir
             treeDirs.push_back(AUTONOMY_TREE_DIR);
             treeDirs.push_back(ament_index_cpp::get_package_share_directory(AUTONOMY_PKG_NAME) + "/trees");
+
+            // read-only live view for notgroot, kept for the whole process; trees still run if the port is taken
+            if(get_parameter("enable_tree_monitor").as_bool()) {
+                const int port = get_parameter("tree_monitor_port").as_int();
+                treeMonitor = std::make_unique<TreeMonitor>();
+                const std::string error = treeMonitor->start(port);
+
+                if(error.empty()) {
+                    RCLCPP_INFO(get_logger(), "DoTask: tree monitor on port %d", port);
+                } else {
+                    RCLCPP_WARN(get_logger(), "DoTask: no tree monitor on port %d: %s", port, error.c_str());
+                    treeMonitor.reset();
+                }
+            }
         }
 
         rclcpp_action::GoalResponse handleGoal(
@@ -154,7 +170,7 @@ namespace do_task
             (void)uuid;
 
             // test if the tree is running
-            if (executionThread.joinable())
+            if (treeRunning)
             {
                 // tree is running, so we cannot accept another
                 return rclcpp_action::GoalResponse::REJECT;
@@ -179,6 +195,9 @@ namespace do_task
 
         void handleAccepted(const std::shared_ptr<GoalHandleExecuteTree> goal_handle)
         {
+            // mark it now, so a goal that arrives before the thread starts is rejected
+            treeRunning = true;
+
             // this needs to return quickly to avoid blocking the executor, so spin up a new thread
             executionThread = std::thread{std::bind(&BTExecutor::execute, this, _1), goal_handle};
             executionThread.detach();
@@ -194,9 +213,25 @@ namespace do_task
 
             try
             {
-                // load the tree file contents in to a BT context
-                Tree tree = factory->createTreeFromFile(goal_handle->get_goal()->tree);
+                // load the tree file contents in to a BT context, as createTreeFromFile does but timing each step.
+                // A new parser per goal, so a subtree this file no longer defines fails to load instead of running stale.
+                using Clock = std::chrono::steady_clock;
+                const auto loadStart = Clock::now();
+
+                XMLParser parser(*factory);
+                // Includes resolve against the file's folder, so the path must have one.
+                parser.loadFromFile(std::filesystem::absolute(goal_handle->get_goal()->tree));
+                const auto parsed = Clock::now();
+
+                auto blackboard = Blackboard::create();
+                blackboard->setPolymorphicCastRegistry(factory->polymorphicCastRegistryPtr());
+                Tree tree = parser.instantiateTree(blackboard);
+                tree.manifests = factory->manifests();
+                const auto instantiated = Clock::now();
+
                 initRosForTree(tree, this->shared_from_this());
+                const auto rosReady = Clock::now();
+                logLoad(tree, loadStart, parsed, instantiated, rosReady);
 
                 //make a new directory for the FBL log files
                 std::filesystem::create_directory(fblDirPath);
@@ -208,17 +243,17 @@ namespace do_task
                 tstruct = *localtime(&now);
                 strftime(buf, sizeof(buf), "%Y_%m_%d_%X", &tstruct);
                 //get file path name using time
-                std::string FBLFilePath = fblDirPath + "/BTLog_" + buf + ".fbl";
+                std::string FBLFilePath = fblDirPath + "/BTLog_" + buf + ".btlog";
 
                 // add the loggers to the BT context
                 RCLCPP_INFO(get_logger(), "DoTask: Loading Monitor");
-                PublisherZMQ zmq(tree); // publishes behaviortree data to a groot in real time
-                FileLogger fileLogger(tree, FBLFilePath.c_str());
+                FileLogger2 fileLogger(tree, FBLFilePath);
                 UwrtLogger uwrtLogger(tree, this->shared_from_this());
-
-                // configure our loggers
-                zmq.setEnabled(enableZMQ);
                 uwrtLogger.setEnabled(true);
+
+                // the monitor copies the log's header, so flush it first
+                fileLogger.flush();
+                auto monitorTap = treeMonitor ? treeMonitor->beginRun(tree, goal_handle->get_goal()->tree, FBLFilePath) : nullptr;
 
                 // set up idle sleep rate
                 rclcpp::Rate loop_rate(30ms);
@@ -228,8 +263,9 @@ namespace do_task
                 auto tickStatus = NodeStatus::RUNNING;
                 while (tickStatus == NodeStatus::RUNNING)
                 {
-                    // always gets ticked once
-                    tickStatus = tree.tickRoot();
+                    // One tick of the root per loop (tickOnce would re-tick at once whenever a node asks to be
+                    // woken up).
+                    tickStatus = tree.tickExactlyOnce();
 
                     // check for a cancel
                     if (goal_handle->is_canceling() ) // || robotKilled
@@ -271,6 +307,9 @@ namespace do_task
                 }
 
                 RCLCPP_INFO(get_logger(), "Tree ended with status %s", resultStr.c_str());
+                if(monitorTap) {
+                    monitorTap->end(goal_handle->is_canceling() ? "CANCELED" : resultStr);
+                }
                 treeRunning = false;
 
                 //publish led command to indicate finish status
@@ -346,17 +385,45 @@ namespace do_task
             // iterate all the search dirs
             for (auto dir : treeDirs)
             {
-                // iterate the files in the search dirs and test them to see if they are xml
+                // iterate the files in the search dirs and test them to see if they are xml.
+                // Only the missions: lib/ holds subtrees and node models, not trees to run
                 for (const auto &entry : std::filesystem::directory_iterator(dir))
                 {
-                    std::string file = std::string(entry.path());
-                    if (file.find(".xml") != std::string::npos)
-                        treeFiles.push_back(file);
+                    if (entry.is_regular_file() && entry.path().extension() == ".xml")
+                        treeFiles.push_back(std::string(entry.path()));
                 }
             }
 
             // hand off the listing of possible files
             response->trees = treeFiles;
+        }
+
+        void logLoad(
+            Tree &tree,
+            std::chrono::steady_clock::time_point start,
+            std::chrono::steady_clock::time_point parsed,
+            std::chrono::steady_clock::time_point instantiated,
+            std::chrono::steady_clock::time_point rosReady)
+        {
+            auto ms = [](auto duration) {
+                return std::chrono::duration<double, std::milli>(duration).count();
+            };
+
+            size_t nodes = 0, rosNodes = 0;
+            tree.applyVisitor([&](TreeNode *node) {
+                nodes++;
+                rosNodes += dynamic_cast<UwrtBtNode *>(node) != nullptr;
+            });
+
+            std::string entities;
+            for(const auto &[kind, count] : RosEntityCache::liveCounts()) {
+                entities += (entities.empty() ? "" : ", ") + std::to_string(count) + " " + kind;
+            }
+
+            RCLCPP_INFO(get_logger(),
+                "DoTask: loaded in %.0f ms: parse %.0f ms, instantiate %.0f ms (%zu nodes), ROS init %.0f ms (%zu ROS nodes, %zu shared entities: %s)",
+                ms(rosReady - start), ms(parsed - start), ms(instantiated - parsed), nodes, ms(rosReady - instantiated),
+                rosNodes, RosEntityCache::liveTotal(), entities.empty() ? "none" : entities.c_str());
         }
 
         void bagTriggerCb() {
@@ -381,16 +448,12 @@ namespace do_task
 
         rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr killSub;
         
-        bool 
-            treeRunning,
-            robotKilled;
+        std::atomic<bool> treeRunning;
+        bool robotKilled;
 
         // ros action and service servers
         rclcpp_action::Server<ExecuteTree>::SharedPtr actionServer;
         rclcpp::Service<riptide_msgs2::srv::ListTrees>::SharedPtr listTreeServer;
-
-        // logger enablement flags
-        bool enableZMQ;
 
         // execution context thread for the action server
         std::thread executionThread;
@@ -404,6 +467,9 @@ namespace do_task
 
         // cout log file location
         std::string fblDirPath;
+
+        // live view for notgroot, null when disabled or its port was taken
+        std::unique_ptr<TreeMonitor> treeMonitor;
     };
 } // namespace do_task
 
@@ -418,10 +484,14 @@ int main(int argc, char *argv[])
     std::string treeDir = AUTONOMY_TREE_DIR;
     RCLCPP_INFO(node->get_logger(), "Using tree directory at %s", treeDir.c_str());
 
-    rclcpp::executors::MultiThreadedExecutor executor;
+    // Tree ticking has its own thread. ROS callbacks share a mutually exclusive
+    // group, so extra executor threads cannot run them concurrently. Use a single
+    // executor thread to avoid service-response starvation under subscription load.
+    rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(node);
     executor.spin();
 
-    // rclcpp::spin(node);
+    // the static TF listener owns a ROS node: drop it while the context is still up, or exit segfaults
+    UwrtBtNode::staticDeinit();
     rclcpp::shutdown();
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root BTCPP_format="4" main_tree_to_execute="BehaviorTree">
+    <include path="lib/WaitForKillSwitch.xml"/>
+    <include path="lib/Dive.xml"/>
+    <include path="lib/SlalomPath.xml"/>
+    <include path="lib/KillController.xml"/>
+    <BehaviorTree ID="BehaviorTree">
+        <Sequence name="SLALOM TREE">
+            <SubTree ID="WaitForKillSwitch"/>
+            <SubTree ID="Dive" depth="-0.6"/>
+            <SubTree ID="SlalomPath" pass_on_left="0"/>
+            <SubTree ID="KillController"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

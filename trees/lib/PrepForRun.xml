@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root BTCPP_format="4">
+    <include path="ReloadActuators.xml"/>
+    <include path="SetActuatorsArmed.xml"/>
+    <BehaviorTree ID="PrepForRun">
+        <!-- notgroot:globals -->
+        <Sequence name="globals">
+            <Script code="time_limit_secs := '3'"/>
+            <Sequence>
+                <ForceSuccess>
+                    <SetMappingTarget lock_map="1" target_object="" time_limit_secs="{time_limit_secs}"/>
+                </ForceSuccess>
+                <ForceSuccess>
+                    <SubTree ID="ReloadActuators"/>
+                </ForceSuccess>
+                <ForceSuccess>
+                    <SubTree ID="SetActuatorsArmed" armed="0"/>
+                </ForceSuccess>
+            </Sequence>
+        </Sequence>
+    </BehaviorTree>
+</root>
