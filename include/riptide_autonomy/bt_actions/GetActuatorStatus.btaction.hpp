@@ -30,17 +30,9 @@ class GetActuatorStatus : public UWRTActionNode {
      * constructor or you will be very sad
      */
     void rosInit() override { 
-        statusSub = rosnode->create_subscription<riptide_msgs2::msg::ActuatorStatus>(
-            ACTUATOR_STATUS_TOPIC,
-            rclcpp::SensorDataQoS(),
-            std::bind(&GetActuatorStatus::statusCb, this, _1)
-        );
+        statusSource = RosEntityCache::subscription<riptide_msgs2::msg::ActuatorStatus>(rosnode, ACTUATOR_STATUS_TOPIC, rclcpp::SensorDataQoS());
 
-        busySub = rosnode->create_subscription<std_msgs::msg::Bool>(
-            ACTUATOR_BUSY_TOPIC,
-            rclcpp::SensorDataQoS(),
-            std::bind(&GetActuatorStatus::busyCb, this, _1)
-        );
+        busySource = RosEntityCache::subscription<std_msgs::msg::Bool>(rosnode, ACTUATOR_BUSY_TOPIC, rclcpp::SensorDataQoS());
     }
 
     /**
@@ -48,6 +40,12 @@ class GetActuatorStatus : public UWRTActionNode {
      * @return NodeStatus status of the node after execution
      */
     BT::NodeStatus onStart() override {
+        if(!statusListener) {
+            // listen from the first tick on: onStart drops anything older anyway
+            statusListener = statusSource->listen(std::bind(&GetActuatorStatus::statusCb, this, _1));
+            busyListener = busySource->listen(std::bind(&GetActuatorStatus::busyCb, this, _1));
+        }
+
         statusReceived = false;
         busyReceived = false;
         startTime = rosnode->get_clock()->now();
@@ -95,8 +93,9 @@ class GetActuatorStatus : public UWRTActionNode {
     riptide_msgs2::msg::ActuatorStatus latestStatus;
     std_msgs::msg::Bool latestBusy;
 
-    rclcpp::Subscription<riptide_msgs2::msg::ActuatorStatus>::SharedPtr statusSub;
-    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr busySub;
+    std::shared_ptr<SharedSubscription<riptide_msgs2::msg::ActuatorStatus>> statusSource;
+    std::shared_ptr<SharedSubscription<std_msgs::msg::Bool>> busySource;
+    RosListenerPtr statusListener, busyListener;
 
     rclcpp::Time startTime;
 

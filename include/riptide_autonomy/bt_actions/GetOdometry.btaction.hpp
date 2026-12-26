@@ -28,11 +28,7 @@ class GetOdometry : public UWRTActionNode {
      * constructor or you will be very sad
      */
     void rosInit() override { 
-        sub = rosnode->create_subscription<nav_msgs::msg::Odometry>(
-            ODOMETRY_TOPIC, 
-            10, 
-            std::bind(&GetOdometry::odomCallback, this, _1)
-        );
+        odomSource = RosEntityCache::subscription<nav_msgs::msg::Odometry>(rosnode, ODOMETRY_TOPIC, 10);
     }
 
     /**
@@ -40,6 +36,11 @@ class GetOdometry : public UWRTActionNode {
      * @return NodeStatus status of the node after execution
      */
     BT::NodeStatus onStart() override {
+        if(!listener) {
+            // listen from the first tick on: onStart drops anything older anyway
+            listener = odomSource->listen(std::bind(&GetOdometry::odomCallback, this, _1));
+        }
+
         msgReceived = false; //force node to collect another message
         startTime = rosnode->get_clock()->now();
 
@@ -87,6 +88,7 @@ class GetOdometry : public UWRTActionNode {
 
     bool msgReceived = false;
     nav_msgs::msg::Odometry odom;
-    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub;
+    std::shared_ptr<SharedSubscription<nav_msgs::msg::Odometry>> odomSource;
     rclcpp::Time startTime;
+    RosListenerPtr listener;
 };

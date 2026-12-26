@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root BTCPP_format="4">
+    <include path="SetActiveCamera.xml"/>
+    <include path="SearchMpc.xml"/>
+    <include path="SetActuatorsArmed.xml"/>
+    <include path="ShootBothObjectsMpc.xml"/>
+    <BehaviorTree ID="TorpedoTreeMpc">
+        <Sequence name="TORPEDO">
+            <ForceSuccess>
+                <Sequence>
+                    <SubTree ID="SetActiveCamera" is_dfc="0"/>
+                    <SubTree ID="SearchMpc" max_dist="2" min_dist="1" name="One full SearchMpc cycle (2 m, 3 m, 1.5 m and 1 m sweeps, ~40 s each) is about 160 s" object_name="torpedo" target_cov="0.0025" timeout_secs="180"/>
+                </Sequence>
+            </ForceSuccess>
+            <Fallback name="Try run while armed">
+                <Sequence name="torpedo">
+                    <IfThenElse>
+                        <CompareNums a="{repair_mission}" b="0" test="=="/>
+                        <Sequence>
+                            <SetBlackboardV3 output_key="torpedo_first" value="blood_hole_large"/>
+                            <SetBlackboardV3 output_key="torpedo_second" value="blood_hole_small"/>
+                        </Sequence>
+                        <Sequence>
+                            <SetBlackboardV3 output_key="torpedo_first" value="fire_hole_large"/>
+                            <SetBlackboardV3 output_key="torpedo_second" value="fire_hole_small"/>
+                        </Sequence>
+                    </IfThenElse>
+                    <SubTree ID="SetActuatorsArmed" armed="1"/>
+                    <SubTree ID="ShootBothObjectsMpc" link_1="talos/torpedo_0_link" link_2="talos/torpedo_1_link" object_1="{torpedo_first}" object_2="{torpedo_second}" torpedo_name="torpedo"/>
+                </Sequence>
+                <ForceFailure>
+                    <Sequence name="handle fail">
+                        <Error message="Torpedo tree failed, disarming actuators"/>
+                        <SubTree ID="SetActuatorsArmed" armed="0"/>
+                    </Sequence>
+                </ForceFailure>
+            </Fallback>
+            <Sequence name="handle success">
+                <Info message="Torpedo tree succeeded, disarming torpedos"/>
+                <SubTree ID="SetActuatorsArmed" armed="0"/>
+            </Sequence>
+        </Sequence>
+    </BehaviorTree>
+</root>

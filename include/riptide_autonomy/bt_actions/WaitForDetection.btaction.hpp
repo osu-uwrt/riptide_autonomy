@@ -26,10 +26,7 @@ class WaitForDetection : public UWRTActionNode {
      * constructor or you will be very sad
      */
     void rosInit() override { 
-        sub = rosNode()->create_subscription<vision_msgs::msg::Detection3DArray>(
-            DETECTIONS_TOPIC, 
-            10,
-            std::bind(&WaitForDetection::detection3dArrayCb, this, _1));
+        source = RosEntityCache::subscription<vision_msgs::msg::Detection3DArray>(rosNode(), DETECTIONS_TOPIC, 10);
     }
 
     /**
@@ -37,6 +34,11 @@ class WaitForDetection : public UWRTActionNode {
      * @return NodeStatus status of the node after execution
      */
     BT::NodeStatus onStart() override {
+        if(!listener) {
+            // listen from the first tick on: onStart drops anything older anyway
+            listener = source->listen(std::bind(&WaitForDetection::detection3dArrayCb, this, _1));
+        }
+
         targetObjectId = tryGetRequiredInput<std::string>(this, "object_name", "");
         timeout = tryGetRequiredInput<double>(this, "timeout_secs", 0);
         foundObject = false;
@@ -80,5 +82,6 @@ class WaitForDetection : public UWRTActionNode {
     std::string targetObjectId;
     double timeout;
     rclcpp::Time startTime;
-    rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr sub;
+    std::shared_ptr<SharedSubscription<vision_msgs::msg::Detection3DArray>> source;
+    RosListenerPtr listener;
 };

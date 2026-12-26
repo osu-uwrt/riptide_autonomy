@@ -3,9 +3,12 @@
 #include "riptide_autonomy/autonomy_lib.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <mutex>
 
 // Ramp a level yaw target while counting actual, unwrapped odometry rotation.
+// Without yaw_rate the target is only held MAX_LEAD ahead of the measured heading,
+// so the spin goes as fast as the controller follows (the MPC: its angular limits).
 class ContinuousSpin : public UWRTActionNode {
 public:
     ContinuousSpin(const std::string& name, const BT::NodeConfiguration& config)
@@ -14,16 +17,17 @@ public:
     static BT::PortsList providedPorts() {
         return {
             UwrtInput("num_cycles", "Number of full counterclockwise turns"),
-            UwrtInput("yaw_rate", "Target ramp speed in radians/second; default 0.5"),
+            UwrtInput("yaw_rate", "Target ramp speed in radians/second; unset: as fast as the controller follows"),
             UwrtInput("timeout_secs", "Overall timeout; default 90 seconds"),
             UwrtInput("odom_timeout_secs", "Odometry watchdog; default 1 second")
         };
     }
 
     void rosInit() override {
-        linearPub = rosnode->create_publisher<riptide_msgs2::msg::ControllerCommand>(CONTROL_LINEAR_TOPIC, 10);
-        angularPub = rosnode->create_publisher<riptide_msgs2::msg::ControllerCommand>(CONTROL_ANGULAR_TOPIC, 10);
-        odomSub = rosnode->create_subscription<nav_msgs::msg::Odometry>(ODOMETRY_TOPIC, 10,
+        linearPub = RosEntityCache::publisher<riptide_msgs2::msg::ControllerCommand>(rosnode, CONTROL_LINEAR_TOPIC, 10);
+        angularPub = RosEntityCache::publisher<riptide_msgs2::msg::ControllerCommand>(rosnode, CONTROL_ANGULAR_TOPIC, 10);
+        odomSource = RosEntityCache::subscription<nav_msgs::msg::Odometry>(rosnode, ODOMETRY_TOPIC, 10);
+        odomListener = odomSource->listen(
             [this](nav_msgs::msg::Odometry::SharedPtr msg) {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (!active) return;
@@ -37,7 +41,7 @@ public:
                     !std::isfinite(msg->twist.twist.angular.z)) return;
                 if (initialized) {
                     // Each odometry interval must contain less than half a turn.
-                    travelled += std::remainder(rpy.z - lastYaw, TWO_PI);
+                    traveled += std::remainder(rpy.z - lastYaw, TWO_PI);
                 }
                 lastYaw = rpy.z;
                 odom = *msg;
@@ -49,15 +53,15 @@ public:
     BT::NodeStatus onStart() override {
         std::lock_guard<std::mutex> lock(mutex);
         active = initialized = received = false;
-        travelled = commanded = 0;
+        traveled = commanded = 0;
         const int cycles = tryGetRequiredInput<int>(this, "num_cycles", -1);
-        rate = tryGetOptionalInput<double>(this, "yaw_rate", 0.5);
+        rate = tryGetOptionalInput<double>(this, "yaw_rate", std::numeric_limits<double>::infinity());
         timeout = tryGetOptionalInput<double>(this, "timeout_secs", 90);
         odomTimeout = tryGetOptionalInput<double>(this, "odom_timeout_secs", 1);
-        if (cycles < 0 || !std::isfinite(rate) || rate <= 0 ||
+        if (cycles < 0 || std::isnan(rate) || rate <= 0 ||
             !std::isfinite(timeout) || timeout <= 0 ||
             !std::isfinite(odomTimeout) || odomTimeout <= 0) {
-            RCLCPP_ERROR(rosnode->get_logger(), "ContinuousSpin requires nonnegative cycles and positive finite rate/timeouts.");
+            RCLCPP_ERROR(rosnode->get_logger(), "ContinuousSpin requires nonnegative cycles, a positive rate and positive finite timeouts.");
             return BT::NodeStatus::FAILURE;
         }
         if (cycles == 0) return BT::NodeStatus::SUCCESS;
@@ -71,7 +75,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         const auto now = Clock::now();
         if (seconds(now - started) > timeout || seconds(now - lastOdom) > odomTimeout) {
-            RCLCPP_ERROR(rosnode->get_logger(), "ContinuousSpin timed out (rotation %.3f / %.3f rad).", travelled, target);
+            RCLCPP_ERROR(rosnode->get_logger(), "ContinuousSpin timed out (rotation %.3f / %.3f rad).", traveled, target);
             holdCurrentHeading();
             active = false;
             return BT::NodeStatus::FAILURE;
@@ -87,12 +91,13 @@ public:
         // A late tick or a stalled robot must not let the target lap the robot.
         const double dt = std::max(0.0, std::min(seconds(now - lastTick), 0.1));
         lastTick = now;
-        commanded = std::max(0.0, std::min({target, commanded + rate * dt, travelled + MAX_LEAD}));
+        const double ramped = std::isinf(rate) ? target : commanded + rate * dt;
+        commanded = std::max(0.0, std::min({target, ramped, traveled + MAX_LEAD}));
         publishPosition();
         publishHeading(initialYaw + commanded);
 
         const auto rpy = toRPY(odom.pose.pose.orientation);
-        if (commanded >= target && std::abs(target - travelled) < 0.05 &&
+        if (commanded >= target && std::abs(target - traveled) < 0.05 &&
             std::abs(odom.twist.twist.angular.z) < 0.05 &&
             std::abs(rpy.x) < 0.1 && std::abs(rpy.y) < 0.1) {
             active = false;
@@ -140,10 +145,11 @@ private:
     std::mutex mutex;
     bool active = false, initialized = false, received = false;
     double rate = 0, timeout = 0, odomTimeout = 0;
-    double target = 0, travelled = 0, commanded = 0, initialYaw = 0, lastYaw = 0;
+    double target = 0, traveled = 0, commanded = 0, initialYaw = 0, lastYaw = 0;
     Clock::time_point started, lastOdom, lastTick;
     nav_msgs::msg::Odometry odom;
     geometry_msgs::msg::Point position;
     rclcpp::Publisher<riptide_msgs2::msg::ControllerCommand>::SharedPtr linearPub, angularPub;
-    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odomSub;
+    std::shared_ptr<SharedSubscription<nav_msgs::msg::Odometry>> odomSource;
+    RosListenerPtr odomListener;
 };
