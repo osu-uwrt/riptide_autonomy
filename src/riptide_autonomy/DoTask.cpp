@@ -16,6 +16,11 @@
 
 #include <unistd.h>
 
+// macos has no HOST_NAME_MAX, posix allows up to 255
+#ifndef HOST_NAME_MAX
+#define HOST_NAME_MAX 255
+#endif
+
 #include "riptide_autonomy/autonomy_lib.hpp"
 #include "riptide_autonomy/UWRTLogger.hpp"
 #include "riptide_autonomy/TreeMonitor.hpp"
@@ -59,6 +64,8 @@ namespace do_task
         {
             // replace the dashes with underscores, because the spec doesnt like dashes
             std::replace(hostnameInternal.begin(), hostnameInternal.end(), '-', '_');
+            // dots too (macos hostnames end in .local)
+            std::replace(hostnameInternal.begin(), hostnameInternal.end(), '.', '_');
         }
 
         // kinda important.... without this strings raise a bad_alloc
